@@ -18,6 +18,8 @@ on:
   push:
     tags:
       - 'v*'
+  # auto-version.yml starts this on the tag it has just pushed.
+  workflow_dispatch:
 
 jobs:
   publish:

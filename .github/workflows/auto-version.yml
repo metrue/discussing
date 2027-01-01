@@ -10,6 +10,7 @@ jobs:
     
     permissions:
       contents: write
+      actions: write
       
     steps:
     - name: Checkout code
@@ -56,12 +57,15 @@ jobs:
       if: steps.should_skip.outputs.skip == 'false'
       run: npm version minor
       # `npm version minor` bumps the version in package.json, commits, and
-      # creates a git tag. Pushing the tag triggers release.yml for the
-      # OIDC-based npm publish.
-      
-    - name: Summary
+      # creates a git tag; its postversion script pushes both.
+
+    # A push made with GITHUB_TOKEN starts no workflow, so the tag alone never
+    # reaches release.yml. workflow_dispatch is the exception GitHub allows.
+    - name: Start the npm release
       if: steps.should_skip.outputs.skip == 'false'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
         NEW_VERSION="v$(node -p "require('./package.json').version")"
-        echo "✅ Auto-bumped version to $NEW_VERSION"
-        echo "✅ Git tag $NEW_VERSION pushed → triggers release.yml for npm publish"
+        gh workflow run release.yml --ref "$NEW_VERSION"
+        echo "✅ Auto-bumped version to $NEW_VERSION and started release.yml on that tag"

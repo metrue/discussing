@@ -53,23 +53,19 @@ describe('fetchV2exComments', () => {
     ])
   })
 
-  it('should handle invalid V2EX URL', async () => {
-    const result = await fetchV2exComments('https://invalid-url.com')
-    expect(result).toEqual([])
-    expect(console.error).toHaveBeenCalledWith(
-      'Error fetching V2EX comments:',
-      expect.any(Error)
-    )
+  it('should reject a URL on another host without fetching it', async () => {
+    await expect(fetchV2exComments('https://invalid-url.com/t/12345')).rejects.toThrow('Not a v2ex.com URL')
+    expect(mockFetch).not.toHaveBeenCalled()
   })
 
-  it('should handle API failure gracefully', async () => {
+  it('should reject when the API fails', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
-      status: 500
+      status: 500,
+      statusText: 'Internal Server Error'
     } as Response)
 
-    const result = await fetchV2exComments('https://v2ex.com/t/12345')
-    expect(result).toEqual([])
+    await expect(fetchV2exComments('https://v2ex.com/t/12345')).rejects.toThrow('500 Internal Server Error')
   })
 
   it('should handle missing member data', async () => {
@@ -147,7 +143,7 @@ describe('fetchRedditComments', () => {
     const result = await fetchRedditComments('https://reddit.com/r/test/comments/123/')
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://reddit.com/r/test/comments/123.json',
+      'https://www.reddit.com/r/test/comments/123.json',
       expect.any(Object)
     )
 
@@ -174,14 +170,20 @@ describe('fetchRedditComments', () => {
     ])
   })
 
-  it('should handle malformed Reddit response', async () => {
+  it('should reject a malformed Reddit response', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => [{}] // Missing comments data
     } as Response)
 
-    const result = await fetchRedditComments('https://reddit.com/r/test/comments/123/')
-    expect(result).toEqual([])
+    await expect(fetchRedditComments('https://reddit.com/r/test/comments/123/')).rejects.toThrow('Unexpected Reddit response')
+  })
+
+  it('should reject a URL on another host without fetching it', async () => {
+    await expect(fetchRedditComments('https://reddit.com.example.org/r/test/comments/123/')).rejects.toThrow('Not a reddit.com URL')
+    await expect(fetchRedditComments('http://169.254.169.254/latest/meta-data')).rejects.toThrow('Not a reddit.com URL')
+    await expect(fetchRedditComments('https://www.reddit.com/user/someone/about')).rejects.toThrow('No Reddit post')
+    expect(mockFetch).not.toHaveBeenCalled()
   })
 
   it('should filter out non-comment items', async () => {
@@ -245,7 +247,7 @@ describe('fetchRedditComments', () => {
     const result = await fetchRedditComments('https://www.reddit.com/r/programming/comments/7su688/fx_is_a_homemade_faas_tool_like_aws_lambda/')
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://reddit.com/r/programming/comments/7su688/fx_is_a_homemade_faas_tool_like_aws_lambda.json',
+      'https://www.reddit.com/r/programming/comments/7su688/fx_is_a_homemade_faas_tool_like_aws_lambda.json',
       expect.any(Object)
     )
     expect(result).toHaveLength(1)
@@ -281,20 +283,19 @@ describe('fetchRedditComments', () => {
     const result = await fetchRedditComments('https://www.reddit.com/r/test/comments/123/')
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://reddit.com/r/test/comments/123.json',
+      'https://www.reddit.com/r/test/comments/123.json',
       expect.any(Object)
     )
     expect(result).toHaveLength(1)
   })
 
-  it('should handle empty response array', async () => {
+  it('should reject an empty response array', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: true,
       json: async () => []
     } as Response)
 
-    const result = await fetchRedditComments('https://reddit.com/r/test/comments/123/')
-    expect(result).toEqual([])
+    await expect(fetchRedditComments('https://reddit.com/r/test/comments/123/')).rejects.toThrow('Unexpected Reddit response')
   })
 
   it('should handle response with no comments', async () => {
@@ -316,23 +317,14 @@ describe('fetchRedditComments', () => {
     expect(result).toEqual([])
   })
 
-  it('should handle HTTP error responses with detailed logging', async () => {
-    const consoleSpy = jest.spyOn(console, 'error').mockImplementation()
-
+  it('should reject when Reddit refuses the request', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
       status: 403,
       statusText: 'Forbidden'
     } as Response)
 
-    const result = await fetchRedditComments('https://reddit.com/r/test/comments/123/')
-    
-    expect(result).toEqual([])
-    expect(consoleSpy).toHaveBeenCalledWith(
-      expect.stringContaining('Reddit API error: 403 Forbidden')
-    )
-
-    consoleSpy.mockRestore()
+    await expect(fetchRedditComments('https://reddit.com/r/test/comments/123/')).rejects.toThrow('403 Forbidden')
   })
 })
 
@@ -398,9 +390,32 @@ describe('fetchHackerNewsComments', () => {
     ])
   })
 
-  it('should handle invalid HN URL', async () => {
-    const result = await fetchHackerNewsComments('https://invalid-url.com')
-    expect(result).toEqual([])
+  it('should reject a URL that is not a Hacker News item', async () => {
+    await expect(fetchHackerNewsComments('https://invalid-url.com/item?id=12345')).rejects.toThrow('Not a news.ycombinator.com URL')
+    await expect(fetchHackerNewsComments('https://news.ycombinator.com/news')).rejects.toThrow('No Hacker News item')
+    expect(mockFetch).not.toHaveBeenCalled()
+  })
+
+  it('should turn comment HTML into text with whole link URLs', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        children: [
+          {
+            id: 123,
+            author: 'user',
+            text: 'Isn&#x27;t this just <i>up</i>?<p><a href="https:&#x2F;&#x2F;github.com&#x2F;apex&#x2F;up?a=1&amp;b=2" rel="nofollow">https:&#x2F;&#x2F;github.com&#x2F;apex&#x2F;u...</a><p><pre><code>if (a &lt; b) {}\n</code></pre>',
+            created_at: '2009-02-13T23:31:30.000Z',
+            points: null
+          }
+        ]
+      })
+    } as Response)
+
+    const [comment] = await fetchHackerNewsComments('https://news.ycombinator.com/item?id=12345')
+
+    expect(comment.content).toBe("Isn't this just up?\n\nhttps://github.com/apex/up?a=1&b=2\n\nif (a < b) {}\n")
+    expect(comment.votes).toBeUndefined()
   })
 
   it('should skip comments without text', async () => {
@@ -472,10 +487,7 @@ describe('fetchCommentsForPlatform', () => {
       url: 'https://example.com'
     }
 
-    const result = await fetchCommentsForPlatform(discussion)
-
-    expect(result).toEqual([])
-    expect(console.warn).toHaveBeenCalledWith('Unsupported platform: unsupported')
+    await expect(fetchCommentsForPlatform(discussion)).rejects.toThrow('Unsupported platform: unsupported')
   })
 })
 
@@ -599,7 +611,19 @@ describe('HTML entity decoding', () => {
 
     const result = await fetchHackerNewsComments('https://news.ycombinator.com/item?id=12345')
     
-    expect(result[0].content).toContain('letter A')
-    expect(result[0].content).toContain('smart quotes')
+    expect(result[0].content).toBe('Aletter AA and \u201csmart quotes\u201d')
+  })
+
+  it('should decode each entity once', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        children: [{ id: 123, author: 'user', text: 'write &amp;lt; for &lt; &unknown; &#99999999;' }]
+      })
+    } as Response)
+
+    const result = await fetchHackerNewsComments('https://news.ycombinator.com/item?id=12345')
+
+    expect(result[0].content).toBe('write &lt; for < &unknown; &#99999999;')
   })
 })

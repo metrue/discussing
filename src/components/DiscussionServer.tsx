@@ -1,5 +1,5 @@
 import React from 'react'
-import { fetchAllExternalComments } from '../utils/fetch-comments'
+import { fetchCommentsForPlatform } from '../utils/fetch-comments'
 import { formatRelativeTime, renderCommentContent } from '../utils/comment-format'
 import type { ExternalDiscussion, Comment, FetchOptions } from '../types'
 
@@ -35,8 +35,14 @@ export default async function DiscussionServer({
     return null
   }
 
-  // Fetch all comments on the server
-  const commentsByPlatform = await fetchAllExternalComments(discussions, fetchOptions)
+  const threads = await Promise.all(
+    discussions.map((discussion) =>
+      fetchCommentsForPlatform(discussion, fetchOptions).catch((error) => {
+        console.error(`Failed to load comments from ${discussion.url}:`, error)
+        return null
+      })
+    )
+  )
 
   const getPlatformName = (platform: string) => {
     switch (platform) {
@@ -54,8 +60,8 @@ export default async function DiscussionServer({
   return (
     <div className={`mt-16 ${className}`}>
       <div className="space-y-14">
-        {discussions.map((discussion) => {
-          const platformComments = commentsByPlatform[discussion.platform] || []
+        {discussions.map((discussion, index) => {
+          const comments = threads[index]
 
           return (
             <section key={`${discussion.platform}-${discussion.url}`}>
@@ -77,9 +83,22 @@ export default async function DiscussionServer({
                 <div className="flex-1 border-t border-gray-200 dark:border-gray-700/70"></div>
               </div>
 
-              {platformComments.length > 0 ? (
+              {comments === null ? (
+                <p className="text-sm text-gray-500 dark:text-gray-500 text-center py-2">
+                  Comments could not be loaded.{' '}
+                  <a
+                    href={discussion.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline hover:text-gray-900 dark:hover:text-gray-100"
+                  >
+                    Read them on {getPlatformName(discussion.platform)}
+                  </a>
+                  .
+                </p>
+              ) : comments.length > 0 ? (
                 <div className="space-y-7">
-                  {platformComments.map((comment) => (
+                  {comments.map((comment) => (
                     <CommentItem
                       key={comment.id}
                       comment={comment}

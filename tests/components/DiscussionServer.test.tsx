@@ -10,7 +10,7 @@ import type { ExternalDiscussion, Comment } from '../../src/types'
 
 // Mock the fetch-comments module BEFORE the component is imported
 jest.mock('../../src/utils/fetch-comments', () => ({
-  fetchAllExternalComments: jest.fn(),
+  fetchCommentsForPlatform: jest.fn(),
 }))
 
 // Import the async SUT after mocks are in place
@@ -37,19 +37,19 @@ function buildDiscussion(
   return { platform, url: `https://example.com/${platform}/12345` }
 }
 
-describe('DiscussionServer — no collapsible disclosure', () => {
+describe('DiscussionServer', () => {
   let DiscussionServer: any
-  let fetchAllExternalComments: jest.Mock
+  let fetchCommentsForPlatform: jest.Mock
 
   beforeAll(async () => {
     const mod = await DiscussionServerPromise
     DiscussionServer = mod.default
     const fetchMod = await import('../../src/utils/fetch-comments')
-    fetchAllExternalComments = fetchMod.fetchAllExternalComments as jest.Mock
+    fetchCommentsForPlatform = fetchMod.fetchCommentsForPlatform as jest.Mock
   })
 
   beforeEach(() => {
-    fetchAllExternalComments.mockReset()
+    fetchCommentsForPlatform.mockReset()
   })
 
   it('renders all top-level comments immediately (no <details> / "Show more")', async () => {
@@ -58,9 +58,7 @@ describe('DiscussionServer — no collapsible disclosure', () => {
       makeComment({ id: `c-${i}`, author: `user-${i}` }),
     )
 
-    fetchAllExternalComments.mockResolvedValueOnce({
-      hackernews: comments,
-    })
+    fetchCommentsForPlatform.mockResolvedValueOnce(comments)
 
     const element = await DiscussionServer({
       discussions: [buildDiscussion('hackernews')],
@@ -93,9 +91,7 @@ describe('DiscussionServer — no collapsible disclosure', () => {
       }),
     ]
 
-    fetchAllExternalComments.mockResolvedValueOnce({
-      hackernews: topLevel,
-    })
+    fetchCommentsForPlatform.mockResolvedValueOnce(topLevel)
 
     const element = await DiscussionServer({
       discussions: [buildDiscussion('hackernews')],
@@ -116,9 +112,7 @@ describe('DiscussionServer — no collapsible disclosure', () => {
   })
 
   it('renders empty state when no comments', async () => {
-    fetchAllExternalComments.mockResolvedValueOnce({
-      hackernews: [],
-    })
+    fetchCommentsForPlatform.mockResolvedValueOnce([])
 
     const element = await DiscussionServer({
       discussions: [buildDiscussion('hackernews')],
@@ -137,10 +131,9 @@ describe('DiscussionServer — no collapsible disclosure', () => {
       makeComment({ id: `rdt-${i}`, author: `reddit-user-${i}`, platform: 'reddit' }),
     )
 
-    fetchAllExternalComments.mockResolvedValueOnce({
-      hackernews: hnComments,
-      reddit: redditComments,
-    })
+    fetchCommentsForPlatform
+      .mockResolvedValueOnce(hnComments)
+      .mockResolvedValueOnce(redditComments)
 
     const element = await DiscussionServer({
       discussions: [
@@ -157,5 +150,38 @@ describe('DiscussionServer — no collapsible disclosure', () => {
     for (const c of [...hnComments, ...redditComments]) {
       expect(html).toContain(c.author)
     }
+  })
+
+  it('renders both threads when two are on the same platform', async () => {
+    fetchCommentsForPlatform
+      .mockResolvedValueOnce([makeComment({ author: 'first-thread-user' })])
+      .mockResolvedValueOnce([makeComment({ author: 'second-thread-user' })])
+
+    const element = await DiscussionServer({
+      discussions: [
+        { platform: 'hackernews', url: 'https://news.ycombinator.com/item?id=1' },
+        { platform: 'hackernews', url: 'https://news.ycombinator.com/item?id=2' },
+      ],
+    })
+    const html = renderToString(element)
+
+    expect(html).toContain('first-thread-user')
+    expect(html).toContain('second-thread-user')
+  })
+
+  it('says so, with a link to the thread, when a thread cannot be loaded', async () => {
+    fetchCommentsForPlatform
+      .mockRejectedValueOnce(new Error('403 Forbidden'))
+      .mockResolvedValueOnce([makeComment({ author: 'hn-user' })])
+
+    const element = await DiscussionServer({
+      discussions: [buildDiscussion('reddit'), buildDiscussion('hackernews')],
+    })
+    const html = renderToString(element)
+
+    expect(html).toContain('Comments could not be loaded.')
+    expect(html).toMatch(/Read them on (<!-- -->)?Reddit/)
+    expect(html).not.toContain('No comments yet')
+    expect(html).toContain('hn-user')
   })
 })

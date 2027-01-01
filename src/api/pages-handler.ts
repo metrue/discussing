@@ -40,7 +40,7 @@ export default async function handler(
     return res.status(200).json({ comments })
   } catch (error) {
     console.error('Error in external-comments API:', error)
-    return res.status(500).json({ 
+    return res.status(502).json({ 
       error: 'Failed to fetch comments' 
     })
   }

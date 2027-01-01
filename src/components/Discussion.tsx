@@ -42,7 +42,7 @@ export default function Discussion({
   enableRefresh = false,
   refreshInterval = 300 // 5 minutes
 }: DiscussionProps) {
-  const [commentsByPlatform, setCommentsByPlatform] = useState<Record<string, Comment[]>>({})
+  const [commentsByUrl, setCommentsByUrl] = useState<Record<string, Comment[]>>({})
   const [loading, setLoading] = useState<Record<string, boolean>>({})
   const [error, setError] = useState<Record<string, string>>({})
 
@@ -73,8 +73,8 @@ export default function Discussion({
     const errorState: Record<string, string> = {}
     
     discussions.forEach(d => {
-      loadingState[d.platform] = true
-      errorState[d.platform] = ''
+      loadingState[d.url] = true
+      errorState[d.url] = ''
     })
     
     setLoading(loadingState)
@@ -84,19 +84,17 @@ export default function Discussion({
     
     for (const discussion of discussions) {
       try {
-        const platformComments = await fetchCommentsForPlatform(discussion)
-        commentsData[discussion.platform] = platformComments
+        commentsData[discussion.url] = await fetchCommentsForPlatform(discussion)
       } catch (err) {
         console.error(`Failed to fetch comments from ${discussion.platform}:`, err)
-        commentsData[discussion.platform] = []
-        errorState[discussion.platform] = err instanceof Error ? err.message : 'Unknown error'
+        commentsData[discussion.url] = []
+        errorState[discussion.url] = err instanceof Error ? err.message : 'Unknown error'
       }
-      
-      // Update loading state for this platform
-      setLoading(prev => ({ ...prev, [discussion.platform]: false }))
+
+      setLoading(prev => ({ ...prev, [discussion.url]: false }))
     }
 
-    setCommentsByPlatform(commentsData)
+    setCommentsByUrl(commentsData)
     setError(errorState)
   }, [discussions, fetchCommentsForPlatform])
 
@@ -142,9 +140,9 @@ export default function Discussion({
     <div className={`mt-16 ${className}`}>
       <div className="space-y-14">
         {discussions.map((discussion) => {
-          const platformComments = commentsByPlatform[discussion.platform] || []
-          const isLoading = loading[discussion.platform]
-          const hasError = error[discussion.platform]
+          const comments = commentsByUrl[discussion.url] || []
+          const isLoading = loading[discussion.url]
+          const hasError = error[discussion.url]
 
           return (
             <section key={`${discussion.platform}-${discussion.url}`}>
@@ -199,10 +197,10 @@ export default function Discussion({
                 </div>
               )}
 
-              {!hasError && platformComments.length > 0 && (
+              {!hasError && comments.length > 0 && (
                 <>
                   <div className="space-y-7">
-                    {platformComments.map((comment) => (
+                    {comments.map((comment) => (
                       <CommentItem
                         key={comment.id}
                         comment={comment}
@@ -213,7 +211,7 @@ export default function Discussion({
                 </>
               )}
 
-              {!isLoading && !hasError && platformComments.length === 0 && (
+              {!isLoading && !hasError && comments.length === 0 && (
                 <p className="text-sm text-gray-500 dark:text-gray-500 text-center py-2">
                   No comments yet.
                 </p>

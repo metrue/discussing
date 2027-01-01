@@ -309,13 +309,7 @@ describe('Integration Tests', () => {
         url: 'https://v2ex.com/t/12345'
       }
 
-      const result = await fetchCommentsForPlatform(discussion)
-
-      expect(result).toEqual([])
-      expect(console.error).toHaveBeenCalledWith(
-        'Error fetching V2EX comments:',
-        expect.any(Error)
-      )
+      await expect(fetchCommentsForPlatform(discussion)).rejects.toThrow('Network timeout')
     })
 
     it('should handle partial failures in batch requests', async () => {
@@ -338,12 +332,8 @@ describe('Integration Tests', () => {
       expect(result.v2ex).toHaveLength(1)
       expect(result.reddit).toEqual([]) // Should be empty on failure
       expect(console.error).toHaveBeenCalledWith(
-        expect.stringContaining('Error fetching Reddit comments:'),
-        expect.objectContaining({
-          url: expect.any(String),
-          error: expect.any(String),
-          timestamp: expect.any(String)
-        })
+        'Failed to fetch comments for reddit:',
+        expect.any(Error)
       )
     })
 
@@ -358,9 +348,7 @@ describe('Integration Tests', () => {
         url: 'https://news.ycombinator.com/item?id=12345'
       }
 
-      const result = await fetchCommentsForPlatform(discussion)
-
-      expect(result).toEqual([])
+      await expect(fetchCommentsForPlatform(discussion)).rejects.toThrow('Invalid JSON')
     })
   })
 
@@ -407,7 +395,7 @@ describe('Integration Tests', () => {
     it('should handle special characters in URLs', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => []
+        json: async () => [{}, { data: { children: [] } }]
       } as Response)
 
       const discussion: ExternalDiscussion = {
@@ -418,7 +406,7 @@ describe('Integration Tests', () => {
       await fetchCommentsForPlatform(discussion)
 
       expect(mockFetch).toHaveBeenCalledWith(
-        expect.stringContaining('测试'),
+        expect.stringContaining(encodeURIComponent('测试')),
         expect.any(Object)
       )
     })

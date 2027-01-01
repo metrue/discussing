@@ -1,183 +1,127 @@
 import type { Comment, ExternalDiscussion, FetchOptions } from '../types'
 
+const DEFAULT_USER_AGENT = 'Mozilla/5.0 (compatible; DiscussingLibrary/1.0; +https://github.com/metrue/discussing)'
+const TIMEOUT_MS = 10_000
+const NAMED_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+
 function decodeHtmlEntities(text: string): string {
-  // Server-side HTML entity decoding
-  return text
-    .replace(/&#x27;/g, "'")
-    .replace(/&#x2F;/g, "/")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&#(\d+);/g, (match, dec) => String.fromCharCode(dec))
-    .replace(/&#x([0-9a-fA-F]+);/g, (match, hex) => String.fromCharCode(parseInt(hex, 16)))
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (entity, hex, decimal, name) => {
+    if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? entity
+    const codePoint = hex ? parseInt(hex, 16) : Number(decimal)
+    return codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity
+  })
 }
 
-function createFetchOptions(options: FetchOptions = {}): RequestInit {
-  const { userAgent = 'Mozilla/5.0 (compatible; DiscussingLibrary/1.0; +https://github.com/metrue/discussing)' } = options
-  
-  const baseOptions: RequestInit = {
-    headers: {
-      'User-Agent': userAgent,
-    },
-    redirect: 'follow',
-  }
+/** Hacker News sends comments as HTML; the components render plain text and link bare URLs. */
+function hackerNewsText(html: string): string {
+  return decodeHtmlEntities(
+    html
+      // Hacker News shortens long link text, so the href is the only complete URL.
+      .replace(/<a\s[^<>]*href="([^"<>]*)"[^<>]*>[^<]*<\/a>/gi, '$1')
+      .replace(/<p>/gi, '\n\n')
+      .replace(/<[^<>]+>/g, '')
+  )
+}
 
-  // Add Next.js caching if available (runtime detection)
-  if (typeof globalThis !== 'undefined' && 'process' in globalThis && process.env.NODE_ENV) {
-    try {
-      // Try to add Next.js cache options if we're in a Next.js environment
-      return {
-        ...baseOptions,
-        // Next.js specific fetch option
-        ...(options.cacheTimeout && { next: { revalidate: options.cacheTimeout } })
-      } as RequestInit
-    } catch {
-      // Fallback to standard fetch if Next.js options aren't available
-      return baseOptions
-    }
+/** Throws unless `raw` is a URL on `host`, so a caller-supplied URL never picks which server gets fetched. */
+function threadUrl(raw: string, host: string): URL {
+  const url = new URL(raw)
+  if (url.hostname !== host && !url.hostname.endsWith(`.${host}`)) {
+    throw new Error(`Not a ${host} URL: ${raw}`)
   }
-  
-  return baseOptions
+  return url
+}
+
+async function fetchJson(url: string, { userAgent = DEFAULT_USER_AGENT, cacheTimeout }: FetchOptions) {
+  const response = await fetch(url, {
+    headers: { 'User-Agent': userAgent },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    ...(cacheTimeout && { next: { revalidate: cacheTimeout } }),
+  } as RequestInit)
+  if (!response.ok) throw new Error(`${response.status} ${response.statusText} from ${url}`)
+  return response.json()
 }
 
 export async function fetchV2exComments(url: string, options: FetchOptions = {}): Promise<Comment[]> {
-  try {
-    // Extract topic ID from URL
-    const topicId = url.match(/\/t\/(\d+)/)?.[1]
-    if (!topicId) throw new Error('Invalid V2EX URL')
+  const topicId = threadUrl(url, 'v2ex.com').pathname.match(/^\/t\/(\d+)/)?.[1]
+  if (!topicId) throw new Error(`No V2EX topic in ${url}`)
 
-    // V2EX API endpoint
-    const apiUrl = `https://www.v2ex.com/api/replies/show.json?topic_id=${topicId}`
-    
-    const response = await fetch(apiUrl, createFetchOptions(options))
-    
-    if (!response.ok) throw new Error('Failed to fetch V2EX comments')
-    
-    const data = await response.json()
-    
-    return data.map((item: {id: number; member?: {username: string; avatar_mini?: string}; content: string; created: number}) => ({
-      id: `v2ex-${item.id}`,
-      author: item.member?.username || 'Anonymous',
-      content: item.content,
-      timestamp: new Date(item.created * 1000).toISOString(),
-      platform: 'v2ex',
-      avatar: item.member?.avatar_mini
-    }))
-  } catch (error) {
-    console.error('Error fetching V2EX comments:', error)
-    return []
-  }
+  const replies = await fetchJson(`https://www.v2ex.com/api/replies/show.json?topic_id=${topicId}`, options)
+
+  return replies.map((item: {id: number; member?: {username: string; avatar_mini?: string}; content: string; created: number}) => ({
+    id: `v2ex-${item.id}`,
+    author: item.member?.username || 'Anonymous',
+    content: item.content,
+    timestamp: new Date(item.created * 1000).toISOString(),
+    platform: 'v2ex',
+    avatar: item.member?.avatar_mini
+  }))
 }
 
 export async function fetchRedditComments(url: string, options: FetchOptions = {}): Promise<Comment[]> {
-  try {
-    // Normalize Reddit URL and add .json
-    let normalizedUrl = url.trim()
-    
-    // Handle www subdomain consistently
-    normalizedUrl = normalizedUrl.replace(/\/\/www\.reddit\.com/, '//reddit.com')
-    
-    // Remove trailing slash and add .json
-    const jsonUrl = normalizedUrl.replace(/\/$/, '') + '.json'
-    
-    const response = await fetch(jsonUrl, createFetchOptions(options))
-    
-    if (!response.ok) {
-      console.error(`Reddit API error: ${response.status} ${response.statusText} for URL: ${jsonUrl}`)
-      throw new Error(`Failed to fetch Reddit comments: ${response.status} ${response.statusText}`)
-    }
-    
-    const data = await response.json()
-    
-    // Validate Reddit API response structure
-    if (!Array.isArray(data) || data.length < 2) {
-      console.error('Invalid Reddit API response structure:', { url: jsonUrl, dataLength: data?.length })
-      throw new Error('Invalid Reddit API response: expected array with at least 2 elements')
-    }
-    
-    if (!data[1]?.data?.children) {
-      console.error('Missing comments data in Reddit API response:', { url: jsonUrl, hasData1: !!data[1], hasData: !!data[1]?.data })
-      return [] // Return empty array for posts without comments
-    }
-    
-    const commentsData = data[1].data.children
-    
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const parseRedditComments = (items: any[]): Comment[] => {
-      return items
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        .filter((item: any) => item.kind === 't1')
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        .map((item: any) => ({
-          id: `reddit-${item.data.id}`,
-          author: item.data.author,
-          content: item.data.body,
-          timestamp: new Date(item.data.created_utc * 1000).toISOString(),
-          votes: item.data.score,
-          platform: 'reddit',
-          replies: item.data.replies?.data?.children 
-            ? parseRedditComments(item.data.replies.data.children)
-            : []
-        }))
-    }
-    
-    return parseRedditComments(commentsData)
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error'
-    console.error('Error fetching Reddit comments:', {
-      url,
-      error: errorMessage,
-      timestamp: new Date().toISOString()
-    })
-    return []
+  const path = threadUrl(url, 'reddit.com').pathname.match(/^\/(?:r\/[^/]+\/)?comments\/[a-z0-9]+(?:\/[^/]+)?/i)?.[0]
+  if (!path) throw new Error(`No Reddit post in ${url}`)
+
+  const data = await fetchJson(`https://www.reddit.com${path}.json`, options)
+
+  const topLevel = data?.[1]?.data?.children
+  if (!Array.isArray(topLevel)) throw new Error(`Unexpected Reddit response for ${url}`)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const parseRedditComments = (items: any[]): Comment[] => {
+    return items
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .filter((item: any) => item.kind === 't1')
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      .map((item: any) => ({
+        id: `reddit-${item.data.id}`,
+        author: item.data.author,
+        content: item.data.body,
+        timestamp: new Date(item.data.created_utc * 1000).toISOString(),
+        votes: item.data.score,
+        platform: 'reddit',
+        replies: item.data.replies?.data?.children
+          ? parseRedditComments(item.data.replies.data.children)
+          : []
+      }))
   }
+
+  return parseRedditComments(topLevel)
 }
 
 export async function fetchHackerNewsComments(url: string, options: FetchOptions = {}): Promise<Comment[]> {
-  try {
-    // Extract item ID from HN URL
-    const itemId = url.match(/item\?id=(\d+)/)?.[1]
-    if (!itemId) throw new Error('Invalid Hacker News URL')
+  const itemId = threadUrl(url, 'news.ycombinator.com').searchParams.get('id')
+  if (!itemId || !/^\d+$/.test(itemId)) throw new Error(`No Hacker News item in ${url}`)
 
-    const apiUrl = `https://hn.algolia.com/api/v1/items/${itemId}`
-    
-    const response = await fetch(apiUrl, createFetchOptions(options))
-    
-    if (!response.ok) throw new Error('Failed to fetch HN comments')
-    
-    const data = await response.json()
-    
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const parseHNComments = (item: any): Comment[] => {
-      const comments: Comment[] = []
-      
-      if (item.children) {
-        for (const child of item.children) {
-          if (child.text) {
-            comments.push({
-              id: `hn-${child.id}`,
-              author: child.author || 'Anonymous',
-              content: decodeHtmlEntities(child.text),
-              timestamp: child.created_at,
-              votes: child.points,
-              platform: 'hackernews',
-              replies: parseHNComments(child)
-            })
-          }
+  const story = await fetchJson(`https://hn.algolia.com/api/v1/items/${itemId}`, options)
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const parseHNComments = (item: any): Comment[] => {
+    const comments: Comment[] = []
+
+    if (item.children) {
+      for (const child of item.children) {
+        if (child.text) {
+          comments.push({
+            id: `hn-${child.id}`,
+            author: child.author || 'Anonymous',
+            content: hackerNewsText(child.text),
+            timestamp: child.created_at,
+            votes: child.points ?? undefined,
+            platform: 'hackernews',
+            replies: parseHNComments(child)
+          })
         }
       }
-      
-      return comments
     }
-    
-    return parseHNComments(data)
-  } catch (error) {
-    console.error('Error fetching Hacker News comments:', error)
-    return []
+
+    return comments
   }
+
+  return parseHNComments(story)
 }
 
+/** Rejects when the thread cannot be loaded; an empty array means the thread has no comments. */
 export async function fetchCommentsForPlatform(discussion: ExternalDiscussion, options: FetchOptions = {}): Promise<Comment[]> {
   switch (discussion.platform) {
     case 'v2ex':
@@ -187,8 +131,7 @@ export async function fetchCommentsForPlatform(discussion: ExternalDiscussion, o
     case 'hackernews':
       return fetchHackerNewsComments(discussion.url, options)
     default:
-      console.warn(`Unsupported platform: ${discussion.platform}`)
-      return []
+      throw new Error(`Unsupported platform: ${discussion.platform}`)
   }
 }
 
